@@ -54,10 +54,46 @@ Admin access is never granted by an attribute, so nobody becomes an admin by cha
 
 ---
 
+## Prerequisites
+
+| Need | Details |
+| --- | --- |
+| Okta org | A free Okta Integrator Free Plan org, not an employer's |
+| API app | An **API Services** app with public key (private key JWT) authentication and the scopes `okta.users.manage`, `okta.groups.manage`, `okta.apps.manage`, `okta.policies.read` |
+| Software | Terraform 1.6 or newer, Git, VS Code |
+| Private key | Stored outside the repo (`~/.okta`, `chmod 600`) |
+| GitHub | A repo for the code; GitHub Actions runs the checks |
+
+## Naming conventions
+
+| Item | Pattern | Example |
+| --- | --- | --- |
+| Department groups | `Dept-<Department>` | `Dept-Engineering` |
+| Group rules | `Rule-Dept-<Department>` | `Rule-Dept-Clinical` |
+| Admin roles | `Role-<Team>`, direct membership only | `Role-IAM-Admins` |
+| Apps | `<Company> <App>` | `Lakeview GitHub` |
+| Terraform files | One file per kind of object | `users.tf`, `groups.tf`, `rules.tf`, `apps.tf` |
+
+---
+
 ## How it works
 
 ### 1. First apply: the org built from code
 One `terraform apply` created 14 resources. Ava and Cara landed in `Dept-Engineering` because of the rule, not because anyone clicked. A second plan shows **no changes**, proving code and Okta match.
+
+Department groups fill themselves from one rule per department ([`rules.tf`](rules.tf)):
+
+```hcl
+resource "okta_group_rule" "department" {
+  for_each = local.department_groups
+
+  name              = "Rule-Dept-${each.key}"
+  status            = "ACTIVE"
+  group_assignments = [okta_group.department[each.key].id]
+  expression_type   = "urn:okta:expression:1.0"
+  expression_value  = "user.department==\"${each.key}\""
+}
+```
 
 <img src="docs/screenshots/apply-groups-created.png" width="850" alt="Groups created by Terraform">
 
@@ -100,6 +136,13 @@ I added Ava to `Role-IAM-Admins` by hand in the console. `terraform plan` flagge
 ### 6. Delete guard: an accidental deletion is refused
 With Ava removed from the code, the plan wanted to destroy her, and `prevent_destroy` stopped it: **"Instance cannot be destroyed."** Nothing ran. A real deletion would need the guard removed in its own reviewed change.
 
+```hcl
+# users.tf: any plan that would delete a user fails instead of running
+lifecycle {
+  prevent_destroy = true
+}
+```
+
 <img src="docs/screenshots/delete-guard-blocked.png" width="850" alt="Plan failing with Instance cannot be destroyed">
 
 ### 7. CI checks every push
@@ -123,6 +166,18 @@ GitHub Actions runs `terraform fmt -check` and `terraform validate` on every pus
 
 ---
 
+## Verification checklist
+
+- [x] Private key kept outside the repo; no secrets in Git
+- [x] First apply created the users, groups, rules and app
+- [x] Joiner, mover and leaver each done with a code change and `terraform plan` reviewed first
+- [x] Leaver is a status change, not a delete
+- [x] Manual change in the console caught as drift by `terraform plan`
+- [x] Accidental delete refused by `prevent_destroy`
+- [x] GitHub Actions runs `fmt` and `validate` on every push
+
+---
+
 ## Troubleshooting and lessons learned
 
 - **`empty access token` / `invalid_client`:** I used the org's display name instead of the org name from the address bar. Turning on debug logging showed the token request going to the wrong place.
@@ -130,6 +185,15 @@ GitHub Actions runs `terraform fmt -check` and `terraform validate` on every pus
 - **Deactivate, don't delete.** Deleting erases the ID, history and app links that auditors and investigations need.
 
 ---
+
+## Cleanup
+
+`prevent_destroy` is doing its job here, so `terraform destroy` will refuse to delete users. To tear the lab down on purpose:
+
+1. Remove the `lifecycle` block from `users.tf` (in a reviewed pull request, in real life).
+2. Run `terraform destroy` and read the plan before typing `yes`.
+3. In Okta, delete the API Services app's public key, then the app.
+4. Delete the private key from `~/.okta`.
 
 ## What I'd do in production
 
